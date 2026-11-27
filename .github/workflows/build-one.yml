@@ -162,7 +162,9 @@ jobs:
           sh .ci/.github/scripts/build_request.sh apply /tmp/request.md "$DEFCONFIG" /tmp/request.symbols general/openipc.fragment
 
       - name: Build firmware
-        env:
+      id: build_firmware
+      continue-on-error: true
+      env:
           BUILD_ID:  ${{ needs.resolve.outputs.tag_name }}
           BUILD_SHA: ${{ needs.resolve.outputs.ref }}
         run: |
