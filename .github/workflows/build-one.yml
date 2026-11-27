@@ -162,9 +162,9 @@ jobs:
           sh .ci/.github/scripts/build_request.sh apply /tmp/request.md "$DEFCONFIG" /tmp/request.symbols general/openipc.fragment
 
       - name: Build firmware
-      id: build_firmware
-      continue-on-error: true
-      env:
+        id: build_firmware
+        continue-on-error: true
+        env:
           BUILD_ID:  ${{ needs.resolve.outputs.tag_name }}
           BUILD_SHA: ${{ needs.resolve.outputs.ref }}
         run: |
@@ -209,7 +209,76 @@ jobs:
           fi
 
       - name: Verify kernel modules
+        if: always() && steps.build_firmware.outcome == 'success'
         run: sh .github/scripts/check_target_modules.sh
+
+      - name: Collect RTL8812AU kernel module
+        if: always()
+        id: rtl8812au
+        shell: bash
+        env:
+          BUILD_OUTCOME: ${{ steps.build_firmware.outcome }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -uo pipefail
+          artifact_dir="$RUNNER_TEMP/rtl8812au-artifact"
+          mkdir -p "$artifact_dir/modules"
+          report="$artifact_dir/REPORT.txt"
+          printf 'Platform: %s\nBuild firmware outcome: %s\n' "$PLATFORM" "${BUILD_OUTCOME:-not run}" > "$report"
+
+          found=0
+          for root in output/target/lib/modules output/build; do
+            [ -d "$root" ] || continue
+            while IFS= read -r -d '' module; do
+              case "$(basename "$module")" in
+                88XXau.ko|8812au.ko|rtl8812au.ko|rtl88xxau.ko) ;;
+                *) continue ;;
+              esac
+              found=1
+              if [[ "$module" == output/target/lib/modules/* ]]; then
+                rel="${module#output/target/lib/modules/}"
+                dest="$artifact_dir/modules/$rel"
+              else
+                dest="$artifact_dir/modules/build-output/$(basename "$module")"
+              fi
+              mkdir -p "$(dirname "$dest")"
+              cp -f "$module" "$dest"
+              sha=$(sha256sum "$module" | awk '{print $1}')
+              vermagic=$(strings "$module" | sed -n 's/^vermagic=//p' | head -n1)
+              kernel_version="${vermagic%% *}"
+              if [ -z "$kernel_version" ]; then
+                kernel_version=$(find output/target/lib/modules -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | sed 's#^.*/##' | head -n1)
+              fi
+              {
+                printf '\nModule: %s\n' "$(basename "$module")"
+                printf 'Path: %s\n' "$module"
+                printf 'Kernel version: %s\n' "${kernel_version:-unknown}"
+                printf 'Compilation result: found and copied (build outcome: %s)\n' "${BUILD_OUTCOME:-unknown}"
+                printf 'vermagic: %s\n' "${vermagic:-unavailable}"
+                printf 'SHA256: %s\n' "$sha"
+              } >> "$report"
+              echo "Found RTL8812AU module: $module"
+            done < <(find "$root" -type f -name '*.ko' -print0 2>/dev/null)
+          done
+
+          if [ "$found" -eq 0 ]; then
+            echo 'Module: NOT FOUND' >> "$report"
+            echo 'Compilation result: no RTL8812AU .ko was found in output/target/lib/modules or output/build.' >> "$report"
+            echo '::error::RTL8812AU module was not found. Checked output/target/lib/modules and output/build.'
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo 'RTL8812AU module collection completed.'
+
+      - name: Upload RTL8812AU module artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssc377d-rtl8812au-modules
+          path: ${{ runner.temp }}/rtl8812au-artifact/
+          if-no-files-found: error
+          retention-days: 30
 
       # A select elsewhere can switch a requested symbol straight back on;
       # say so rather than let the requester assume it is gone.
@@ -264,3 +333,4 @@ jobs:
             fi
           } > /tmp/reply.md
           gh issue comment "$REQUEST" -R "$GITHUB_REPOSITORY" --body-file /tmp/reply.md
+
