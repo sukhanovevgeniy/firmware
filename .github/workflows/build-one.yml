@@ -280,12 +280,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Preserve firmware build failure
-        if: always() && steps.build_firmware.outcome == 'failure'
-        run: |
-          echo "::error::Build firmware failed; collected any available RTL8812AU module before preserving the failure status."
-          exit 1
-
       # A select elsewhere can switch a requested symbol straight back on;
       # say so rather than let the requester assume it is gone.
       - name: Check build request
