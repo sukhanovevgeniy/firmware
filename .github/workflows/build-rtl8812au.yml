@@ -28,14 +28,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/ccache
-          key: ssc377d_lite-\${{ env.CACHE_DATE }}
+          key: ssc377d_lite-${{ env.CACHE_DATE }}
           restore-keys: ssc377d_lite-
 
       - name: Restore Buildroot download cache
         uses: actions/cache/restore@v4
         with:
           path: output/dl
-          key: dl-\${{ env.CACHE_DATE }}
+          key: dl-${{ env.CACHE_DATE }}
           restore-keys: dl-
 
       - name: Refresh RTL8812AU source archive
@@ -57,7 +57,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          BUILD_OUTCOME: \${{ steps.driver_build.outcome }}
+          BUILD_OUTCOME: ${{ steps.driver_build.outcome }}
         run: |
           set -uo pipefail
           artifact_dir="$RUNNER_TEMP/rtl8812au-artifact"
@@ -78,7 +78,7 @@ jobs:
               esac
               found=1
               if [[ "$module" == output/target/lib/modules/* ]]; then
-                rel="\${module#output/target/lib/modules/}"
+                rel="${module#output/target/lib/modules/}"
                 dest="$artifact_dir/modules/$rel"
               else
                 dest="$artifact_dir/modules/build-output/$(basename "$module")"
@@ -89,12 +89,12 @@ jobs:
               vermagic=$(strings "$module" | sed -n 's/^vermagic=//p' | head -n1)
               depends=$(strings "$module" | sed -n 's/^depends=//p' | head -n1)
               sha=$(sha256sum "$module" | awk '{print $1}')
-              module_kernel="\${vermagic%% *}"
+              module_kernel="${vermagic%% *}"
               elf=$(file "$module" 2>/dev/null || true)
               {
-                printf '\nModule: %s\nPath: %s\nKernel version: %s\n' "$(basename "$module")" "$module" "\${module_kernel:-unknown}"
+                printf '\nModule: %s\nPath: %s\nKernel version: %s\n' "$(basename "$module")" "$module" "${module_kernel:-unknown}"
                 printf 'Build result: compiled and copied (package step: %s)\n' "$BUILD_OUTCOME"
-                printf 'ELF: %s\nvermagic: %s\nDepends: %s\nSHA256: %s\n' "$elf" "\${vermagic:-unavailable}" "\${depends:-none listed}" "$sha"
+                printf 'ELF: %s\nvermagic: %s\nDepends: %s\nSHA256: %s\n' "$elf" "${vermagic:-unavailable}" "${depends:-none listed}" "$sha"
               } >> "$report"
 
               if [ "$vermagic" = "$expected_vermagic" ]; then
@@ -102,7 +102,7 @@ jobs:
                 echo 'ABI check: PASS (vermagic matches camera cfg80211 module)' >> "$report"
               else
                 echo 'ABI check: FAIL (vermagic differs from camera cfg80211 module)' >> "$report"
-                echo "::error::Module vermagic mismatch: expected '$expected_vermagic', got '\${vermagic:-missing}'"
+                echo "::error::Module vermagic mismatch: expected '$expected_vermagic', got '${vermagic:-missing}'"
               fi
 
               config=output/build/linux-custom/.config
@@ -133,16 +133,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ssc377d-rtl8812au-modules
-          path: \${{ runner.temp }}/rtl8812au-artifact/
+          path: ${{ runner.temp }}/rtl8812au-artifact/
           if-no-files-found: error
           retention-days: 30
 
       - name: Preserve build or compatibility failure
         if: always()
         env:
-          BUILD_OUTCOME: \${{ steps.driver_build.outcome }}
-          MODULE_FOUND: \${{ steps.collect.outputs.found }}
-          ABI_MATCH: \${{ steps.collect.outputs.abi_match }}
+          BUILD_OUTCOME: ${{ steps.driver_build.outcome }}
+          MODULE_FOUND: ${{ steps.collect.outputs.found }}
+          ABI_MATCH: ${{ steps.collect.outputs.abi_match }}
         run: |
           if [ "$BUILD_OUTCOME" != success ]; then
             echo "::error::Standalone RTL8812AU package build failed."
