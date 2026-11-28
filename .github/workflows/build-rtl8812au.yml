@@ -1,0 +1,158 @@
+name: build-rtl8812au-module
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  module:
+    name: RTL8812AU module (ssc377d_lite)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PLATFORM: ssc377d_lite
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Prepare Buildroot environment
+        run: |
+          echo "nameserver 8.8.8.8" | sudo tee /etc/resolv.conf
+          echo CACHE_DATE=$(date +%m) >> "$GITHUB_ENV"
+          echo "BR2_DL_DIR=$GITHUB_WORKSPACE/output/dl" >> "$GITHUB_ENV"
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/ccache
+          key: ssc377d_lite-\${{ env.CACHE_DATE }}
+          restore-keys: ssc377d_lite-
+
+      - name: Restore Buildroot download cache
+        uses: actions/cache/restore@v4
+        with:
+          path: output/dl
+          key: dl-\${{ env.CACHE_DATE }}
+          restore-keys: dl-
+
+      - name: Refresh RTL8812AU source archive
+        run: |
+          if [ -d output/dl ]; then
+            find output/dl -maxdepth 1 -type f -iname '*realtek-wlan*' -print -delete
+          fi
+
+      - name: Build RTL8812AU package only
+        id: driver_build
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/ccache
+          ln -s /tmp/ccache "$HOME/.ccache"
+          make BOARD=ssc377d_lite br-rtl8812au-openipc
+
+      - name: Collect module and compatibility report
+        id: collect
+        if: always()
+        shell: bash
+        env:
+          BUILD_OUTCOME: \${{ steps.driver_build.outcome }}
+        run: |
+          set -uo pipefail
+          artifact_dir="$RUNNER_TEMP/rtl8812au-artifact"
+          mkdir -p "$artifact_dir/modules"
+          report="$artifact_dir/REPORT.txt"
+          printf 'Platform: ssc377d_lite\nBuild command: make BOARD=ssc377d_lite br-rtl8812au-openipc\nBuild outcome: %s\n' "$BUILD_OUTCOME" > "$report"
+          printf 'Camera kernel: 5.10.61 #2 PREEMPT armv7l\nCamera cfg80211 vermagic: 5.10.61 preempt mod_unload ARMv7 thumb2 p2v8\n' >> "$report"
+
+          found=0
+          abi_match=false
+          expected_vermagic='5.10.61 preempt mod_unload ARMv7 thumb2 p2v8'
+          for root in output/target/lib/modules output/build; do
+            [ -d "$root" ] || continue
+            while IFS= read -r -d '' module; do
+              case "$(basename "$module")" in
+                88XXau.ko|8812au.ko|rtl8812au.ko|rtl88xxau.ko) ;;
+                *) continue ;;
+              esac
+              found=1
+              if [[ "$module" == output/target/lib/modules/* ]]; then
+                rel="\${module#output/target/lib/modules/}"
+                dest="$artifact_dir/modules/$rel"
+              else
+                dest="$artifact_dir/modules/build-output/$(basename "$module")"
+              fi
+              mkdir -p "$(dirname "$dest")"
+              cp -f "$module" "$dest"
+
+              vermagic=$(strings "$module" | sed -n 's/^vermagic=//p' | head -n1)
+              depends=$(strings "$module" | sed -n 's/^depends=//p' | head -n1)
+              sha=$(sha256sum "$module" | awk '{print $1}')
+              module_kernel="\${vermagic%% *}"
+              elf=$(file "$module" 2>/dev/null || true)
+              {
+                printf '\nModule: %s\nPath: %s\nKernel version: %s\n' "$(basename "$module")" "$module" "\${module_kernel:-unknown}"
+                printf 'Build result: compiled and copied (package step: %s)\n' "$BUILD_OUTCOME"
+                printf 'ELF: %s\nvermagic: %s\nDepends: %s\nSHA256: %s\n' "$elf" "\${vermagic:-unavailable}" "\${depends:-none listed}" "$sha"
+              } >> "$report"
+
+              if [ "$vermagic" = "$expected_vermagic" ]; then
+                abi_match=true
+                echo 'ABI check: PASS (vermagic matches camera cfg80211 module)' >> "$report"
+              else
+                echo 'ABI check: FAIL (vermagic differs from camera cfg80211 module)' >> "$report"
+                echo "::error::Module vermagic mismatch: expected '$expected_vermagic', got '\${vermagic:-missing}'"
+              fi
+
+              config=output/build/linux-custom/.config
+              if [ -r "$config" ]; then
+                grep -E '^(CONFIG_(MODULES|MODVERSIONS|PREEMPT|CFG80211|WIRELESS_EXT|USB_SUPPORT|USB|LOCALVERSION|CC_VERSION_TEXT)=|# CONFIG_(MODVERSIONS|WIRELESS_EXT) is not set)' "$config" > "$artifact_dir/kernel-config-summary.txt" || true
+              fi
+
+              driver_table=$(find output/build -type f -path '*/os_dep/linux/usb_intf.c' -print -quit 2>/dev/null || true)
+              if [ -n "$driver_table" ] && grep -nEi 'USB_DEVICE\(0x0BDA,[[:space:]]*0x881A\)' "$driver_table" >> "$report"; then
+                echo 'USB ID 0bda:881a: present in RTL8812 driver ID table.' >> "$report"
+              else
+                echo 'USB ID 0bda:881a: source-table match: not confirmed in build tree.' >> "$report"
+                echo '::error::Could not confirm USB ID 0bda:881a in built driver source table.'
+              fi
+              echo "Found module: $module"
+            done < <(find "$root" -type f -name '*.ko' -print0 2>/dev/null)
+          done
+
+          if [ "$found" -eq 0 ]; then
+            printf '\nModule: NOT FOUND\nBuild result: no RTL8812AU module found in output/target/lib/modules or output/build.\n' >> "$report"
+            echo '::error::RTL8812AU .ko not found; checked output/target/lib/modules and output/build.'
+          fi
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "abi_match=$abi_match" >> "$GITHUB_OUTPUT"
+
+      - name: Upload RTL8812AU module artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssc377d-rtl8812au-modules
+          path: \${{ runner.temp }}/rtl8812au-artifact/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Preserve build or compatibility failure
+        if: always()
+        env:
+          BUILD_OUTCOME: \${{ steps.driver_build.outcome }}
+          MODULE_FOUND: \${{ steps.collect.outputs.found }}
+          ABI_MATCH: \${{ steps.collect.outputs.abi_match }}
+        run: |
+          if [ "$BUILD_OUTCOME" != success ]; then
+            echo "::error::Standalone RTL8812AU package build failed."
+            exit 1
+          fi
+          if [ "$MODULE_FOUND" != 1 ]; then
+            echo "::error::RTL8812AU module artifact does not contain a .ko."
+            exit 1
+          fi
+          if [ "$ABI_MATCH" != true ]; then
+            echo "::error::The module vermagic is not confirmed compatible with this camera."
+            exit 1
+          fi
