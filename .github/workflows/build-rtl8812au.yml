@@ -86,7 +86,7 @@ jobs:
               mkdir -p "$(dirname "$dest")"
               cp -f "$module" "$dest"
 
-              vermagic=$(strings "$module" | sed -n 's/^vermagic=//p' | head -n1)
+              vermagic=$(strings "$module" | sed -n 's/^vermagic=//p' | head -n1 | sed 's/[[:space:]]*$//')
               depends=$(strings "$module" | sed -n 's/^depends=//p' | head -n1)
               sha=$(sha256sum "$module" | awk '{print $1}')
               module_kernel="${vermagic%% *}"
